@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">loolc 课表</string>
+    <string name="widget_name">loolc 今日与明日课表</string>
+    <string name="widget_description">4×2 课表，查看今天剩余课程与明天安排，点击打开 App</string>
+</resources>

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widget_root"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal"
+    android:padding="@dimen/widget_outer_padding" android:background="#101010">
+    <LinearLayout android:id="@+id/widget_today_pane" android:layout_width="0dp" android:layout_height="match_parent"
+        android:layout_weight="1" android:orientation="vertical">
+        <TextView android:id="@+id/widget_today_title" android:layout_width="match_parent" android:layout_height="@dimen/widget_day_header_height"
+            android:gravity="center_vertical" android:text="今天" android:textColor="#EEEEEE"
+            android:textSize="12sp" android:textStyle="bold" android:includeFontPadding="false" />
+        <ListView android:id="@+id/widget_today_courses" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+            android:divider="@android:color/transparent" android:dividerHeight="@dimen/widget_course_gap" android:scrollbars="vertical"
+            android:scrollbarStyle="insideOverlay" android:scrollbarSize="2dp" android:overScrollMode="never"
+            android:cacheColorHint="@android:color/transparent" android:contentDescription="今天正在上和未开始的课程，可向后查看" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/widget_divider" android:layout_width="1dp" android:layout_height="match_parent"
+        android:layout_marginLeft="5dp" android:layout_marginRight="5dp" android:background="#333333" />
+    <LinearLayout android:id="@+id/widget_tomorrow_pane" android:layout_width="0dp" android:layout_height="match_parent"
+        android:layout_weight="1" android:orientation="vertical">
+        <TextView android:id="@+id/widget_tomorrow_title" android:layout_width="match_parent" android:layout_height="@dimen/widget_day_header_height"
+            android:gravity="center_vertical" android:text="明天" android:textColor="#EEEEEE"
+            android:textSize="12sp" android:textStyle="bold" android:includeFontPadding="false" />
+        <ListView android:id="@+id/widget_tomorrow_courses" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+            android:divider="@android:color/transparent" android:dividerHeight="@dimen/widget_course_gap" android:scrollbars="vertical"
+            android:scrollbarStyle="insideOverlay" android:scrollbarSize="2dp" android:overScrollMode="never"
+            android:cacheColorHint="@android:color/transparent" android:contentDescription="明天全部课程，可上下滑动" />
+    </LinearLayout>
+</LinearLayout>

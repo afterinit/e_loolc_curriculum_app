@@ -1,0 +1,5 @@
+<resources>
+    <dimen name="widget_outer_padding">6dp</dimen>
+    <dimen name="widget_day_header_height">22dp</dimen>
+    <dimen name="widget_course_gap">3dp</dimen>
+</resources>
