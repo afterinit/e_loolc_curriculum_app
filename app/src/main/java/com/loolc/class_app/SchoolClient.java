@@ -37,21 +37,15 @@ final class SchoolClient {
     private static SchoolClient shared;
     private static final String BASE = "https://jwgl.hbmzu.edu.cn";
     private static final String USER_AGENT = "ClassSchedule/1.0";
-    private static final long AUTH_TTL = 45 * 60 * 1000L;
-    private static final Pattern LOGIN_MESSAGE = Pattern.compile(
-            "未登[录陆]|请.*登[录陆]|重新登[录陆]|登[录陆].*(失效|过期|超时)|会话.*(失效|过期)|token.*(expired|invalid)|unauthorized",
-            Pattern.CASE_INSENSITIVE);
     private final CookieManager cookies = new CookieManager(null, CookiePolicy.ACCEPT_ORIGINAL_SERVER);
     private final CredentialVault vault;
     private final ScheduleStore store;
     private final Context context;
     private final WidgetScheduleStore widgetStore;
+    private final SchoolSession authentication;
     private JSONObject credentials;
     private JSONObject meta;
     private long studentId;
-    private boolean authenticated;
-    private long authenticatedAt;
-    private long retryAfter;
     private long observedAt;
 
     static synchronized SchoolClient getInstance(Context context) {
@@ -64,6 +58,13 @@ final class SchoolClient {
         vault = new CredentialVault(context);
         store = new ScheduleStore(context);
         widgetStore = new WidgetScheduleStore(context);
+        authentication = new SchoolSession(SystemClock::elapsedRealtime, () -> {
+            readProfile(credentials);
+            saveSession();
+        }, () -> {
+            authenticate(credentials);
+            saveSession();
+        });
         credentials = vault.load();
         if (credentials != null) {
             store.useAccount(credentials.optString("account"));
@@ -92,11 +93,11 @@ final class SchoolClient {
         }
         if (!role.equals("9") && !role.equals("0")) throw new ApiError("请选择有效的认证方式。", 400);
         JSONObject candidate = new JSONObject().put("account", account).put("password", password).put("role", role);
-        authenticate(candidate);
+        authentication.login(() -> authenticate(candidate));
         try {
             vault.save(candidate);
         } catch (ApiError exception) {
-            authenticated = false;
+            authentication.clear();
             cookies.getCookieStore().removeAll();
             meta = null;
             throw exception;
@@ -109,7 +110,11 @@ final class SchoolClient {
 
     synchronized JSONObject session() throws Exception {
         requireCredentials();
-        if (meta == null) ensureAuthenticated();
+        try {
+            ensureAuthenticated();
+        } catch (ApiError exception) {
+            if (meta == null) throw exception;
+        }
         return sessionPayload();
     }
 
@@ -131,8 +136,7 @@ final class SchoolClient {
         credentials = null;
         meta = null;
         studentId = 0;
-        authenticated = false;
-        retryAfter = 0;
+        authentication.clear();
         cookies.getCookieStore().removeAll();
         vault.clear();
         store.clear();
@@ -147,16 +151,20 @@ final class SchoolClient {
     }
 
     private void authenticate(JSONObject identity) throws Exception {
-        authenticated = false;
         cookies.getCookieStore().removeAll();
         request("GET", "/edu/login/out.mvc", null);
         requestJson("POST", "/edu/edulogin/login.mvc", new JSONObject()
                 .put("account", identity.getString("account"))
                 .put("password", identity.getString("password"))
                 .put("roleId", identity.getString("role")), true);
+        readProfile(identity);
+    }
+
+    private void readProfile(JSONObject identity) throws Exception {
         HttpResult theory = request("GET", "/edu/report/mySchedule.mvc", null);
+        if (theory.isLoginPage()) throw new ApiError("教务系统未能建立登录会话。", 401);
         HttpResult lab = request("GET", "/edu/report/myLabSchedule.mvc", null);
-        if (theory.isLoginPage() || lab.isLoginPage()) throw new ApiError("教务系统未能建立登录会话。", 401);
+        if (lab.isLoginPage()) throw new ApiError("教务系统未能建立登录会话。", 401);
         int year = readConstant(theory.text, "openYear"), term = readConstant(theory.text, "openTerm");
         long newStudentId = readConstant(theory.text, "id");
         int weeks = readConstant(lab.text, "weeks");
@@ -172,10 +180,7 @@ final class SchoolClient {
                 .put("totalWeeks", weeks).put("currentWeek", Math.min(weeks, Math.max(1, currentWeek)));
         studentId = newStudentId;
         meta = next;
-        authenticated = true;
-        authenticatedAt = SystemClock.elapsedRealtime();
         observedAt = System.currentTimeMillis();
-        retryAfter = 0;
     }
 
     private void saveSession() throws JSONException {
@@ -186,44 +191,12 @@ final class SchoolClient {
 
     private void ensureAuthenticated() throws Exception {
         requireCredentials();
-        if (!authenticated || SystemClock.elapsedRealtime() - authenticatedAt >= AUTH_TTL) renew();
-    }
-
-    private void renew() throws Exception {
-        requireCredentials();
-        if (SystemClock.elapsedRealtime() < retryAfter) {
-            throw new ApiError("自动续登暂未完成，请稍后同步。", 503);
-        }
-        try {
-            authenticate(credentials);
-            saveSession();
-        } catch (Exception exception) {
-            authenticated = false;
-            retryAfter = SystemClock.elapsedRealtime() + 30000;
-            String detail = exception instanceof ApiError ? exception.getMessage() : "请检查网络后重试。";
-            throw new ApiError("暂时无法自动续登：" + detail, 503);
-        }
+        authentication.ensureAuthenticated();
     }
 
     private JSONObject schoolJson(String path) throws Exception {
-        ensureAuthenticated();
-        try {
-            return requestJson("GET", path, null, false);
-        } catch (ApiError exception) {
-            if (exception.status != 401) throw exception;
-            authenticated = false;
-            renew();
-            try {
-                return requestJson("GET", path, null, false);
-            } catch (ApiError retryException) {
-                if (retryException.status == 401) {
-                    authenticated = false;
-                    retryAfter = SystemClock.elapsedRealtime() + 30000;
-                    throw new ApiError("教务系统暂未恢复登录，请稍后同步。", 503);
-                }
-                throw retryException;
-            }
-        }
+        requireCredentials();
+        return authentication.execute(() -> requestJson("GET", path, null, false));
     }
 
     synchronized JSONObject schedule(int week, boolean refresh) throws Exception {
@@ -408,7 +381,7 @@ final class SchoolClient {
 
     private JSONObject requestJson(String method, String path, JSONObject body, boolean login) throws Exception {
         HttpResult response = request(method, path, body);
-        if (!login && response.isLoginPage()) throw new ApiError("教务系统会话已失效。", 401);
+        if (response.isLoginPage()) throw new ApiError("教务系统会话已失效。", 401);
         JSONObject result;
         try {
             result = new JSONObject(response.text);
@@ -416,14 +389,17 @@ final class SchoolClient {
             throw new ApiError("教务系统返回的数据暂时无法读取，请稍后同步。");
         }
         String code = result.optString("code");
+        String message = text(result, "msg");
+        if (message.isEmpty()) message = text(result, "message");
+        boolean sessionExpired = code.equals("401") || code.equals("403") || SchoolLoginDetector.isSessionMessage(message);
+        if (sessionExpired) throw new ApiError(message.isEmpty() ? "教务系统会话已失效。" : message, 401);
         if (!code.equals("0") && !code.equals("200")) {
-            String message = text(result, "msg");
             if (message.isEmpty()) message = "教务系统请求失败。";
             if (Pattern.compile("string index out of range|StringIndexOutOfBoundsException", Pattern.CASE_INSENSITIVE)
                     .matcher(message).find()) {
                 throw new ApiError(login ? "学校登录服务暂时异常，请稍后重试。" : "学校课表服务暂时异常，请稍后同步。", 502);
             }
-            if (login || code.equals("401") || LOGIN_MESSAGE.matcher(message).find()) throw new ApiError(message, 401);
+            if (login) throw new ApiError(message, 400);
             throw new ApiError(message);
         }
         return result;
@@ -441,12 +417,14 @@ final class SchoolClient {
                 HttpsURLConnection connection = (HttpsURLConnection) url.openConnection();
                 try {
                     connection.setInstanceFollowRedirects(false);
+                    connection.setUseCaches(false);
                     connection.setConnectTimeout(8000);
                     connection.setReadTimeout(20000);
                     connection.setRequestMethod(method);
                     connection.setRequestProperty("User-Agent", USER_AGENT);
                     connection.setRequestProperty("Referer", BASE + "/edu/");
                     connection.setRequestProperty("Accept", "application/json, text/html;q=0.9");
+                    connection.setRequestProperty("Cache-Control", "no-cache");
                     URI uri = url.toURI();
                     for (Map.Entry<String, List<String>> header : cookies.get(uri, Collections.emptyMap()).entrySet()) {
                         connection.setRequestProperty(header.getKey(), String.join("; ", header.getValue()));
@@ -525,10 +503,16 @@ final class SchoolClient {
         }
 
         boolean isLoginPage() {
-            String path = url.getPath().toLowerCase(Locale.ROOT);
-            if (path.endsWith("/login/out.mvc") || (path.endsWith("/edulogin/login.mvc") && !type.contains("json"))) return true;
-            return Pattern.compile("(?:id|name)\\s*=\\s*['\"]account['\"]").matcher(text).find()
-                    && Pattern.compile("(?:id|name)\\s*=\\s*['\"]password['\"]").matcher(text).find();
+            if (SchoolLoginDetector.isLoginPage(url.getPath(), type, text)) return true;
+            if (text.trim().startsWith("{")) {
+                try {
+                    JSONObject result = new JSONObject(text);
+                    String code = result.optString("code");
+                    return code.equals("401") || code.equals("403")
+                            || SchoolLoginDetector.isSessionMessage(result.optString("msg") + " " + result.optString("message"));
+                } catch (JSONException ignored) { /* 非 JSON 页面继续检查登录表单。 */ }
+            }
+            return false;
         }
     }
 }

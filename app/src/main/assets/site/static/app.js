@@ -504,7 +504,7 @@ async function syncWeek() {
   showSyncFeedback(sync.week, "pending", `正在同步第 ${sync.week} 周课表…`);
   try {
     const data = await api(`/api/schedule?week=${sync.week}&refresh=1`, {
-      timeoutMs: 60000,
+      timeoutMs: 180000,
       timeoutMessage: "同步等待超时，请稍后重试。",
     });
     if (activeSync !== sync) return;
@@ -960,7 +960,14 @@ async function maintainSession() {
       return;
     }
     const cacheChanged = state.serverData && latestCacheRevision !== Number(state.serverData.cacheRevision || 0);
-    if (!state.loading && (cacheChanged || (!state.serverData && Date.now() - automaticRefreshAt > 15 * 60000))) {
+    const syncFailed = syncFeedbackWeek === state.week && ["error", "partial"].includes($("#sync-feedback").dataset.state);
+    const needsRetry = !state.serverData || state.serverData.warnings?.length > 0 || syncFailed;
+    if (!state.loading && !activeSync && needsRetry && Date.now() - automaticRefreshAt >= 30000) {
+      automaticRefreshAt = Date.now();
+      await syncWeek();
+      return;
+    }
+    if (!state.loading && !activeSync && cacheChanged) {
       automaticRefreshAt = Date.now();
       await loadWeek(state.week);
     }
@@ -970,6 +977,7 @@ async function maintainSession() {
 }
 setInterval(maintainSession, 60000);
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") maintainSession(); });
+window.addEventListener("online", maintainSession);
 window.onAppResume = () => {
   maintainSession();
 };
